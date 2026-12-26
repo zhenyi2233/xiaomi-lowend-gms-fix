@@ -1,0 +1,7 @@
+# large Google/MIUI proprietary binaries and local build intermediates
+inputs/
+dist/
+*.zip
+__pycache__/
+*.pyc
+.venv/

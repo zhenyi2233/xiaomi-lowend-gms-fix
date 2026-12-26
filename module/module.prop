@@ -1,0 +1,6 @@
+id=gmsfix-v6
+name=GMS Core Clean Fix
+version=6.0
+versionCode=6
+author=dsh-local
+description=CN build; GmsCore + renamed ExtShared provider; GMS 26.50 privileged allowlist completed; patched GSF; system_file SELinux contexts; boot guard
