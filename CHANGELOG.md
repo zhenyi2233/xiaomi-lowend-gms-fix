@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — 通用生成脚本 / 适配指南
+
+- 新增 `tools/build_module.py`：从自己机器提取的 GmsCore / Phonesky / GSF / ExtShared 生成模块 zip。
+- 新增 `tools/patch_gsf.py`、`tools/apkpatch.py`，以及带 CLI 的 `tools/make_extshared_clone.py`：实际修补 APK 而不是依赖写死的成品输入。
+- 新增 `tools/patch_privapp_allowlist.py`：从 `adb logcat` 的缺失权限警告自动补权限 XML，支持 `--repack --logcat`。
+- 移除写死作者路径的 `build_v6.py` / `check_pulled_dex.py`。
+- README 顶部明确“非通用刷机包”；新增 `docs/PORTING.md`，补充其他机型提取、构建、首启、补权限的流程。
+
 ## v6.0 — 2026-12-25
 
 - Add missing GMS 26.50 privileged permissions: INSTALL_LOCATION_PROVIDER, PACKET_KEEPALIVE_OFFLOAD, LOG_COMPAT_CHANGE, READ_COMPAT_CHANGE_CONFIG, SATELLITE_COMMUNICATION.

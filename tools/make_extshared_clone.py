@@ -1,32 +1,42 @@
-"""Build a renamed clone of MIUI's ExtShared that still provides android.ext.shared.
+#!/usr/bin/env python3
+"""Create a renamed clone of MIUI's ExtShared that still provides android.ext.shared.
 
-MIUI CN ignores the package named android.ext.shared whenever a GmsCore directory exists,
-but Android 14 requires the android.ext.shared shared library. This clone keeps the
-<library android:name="android.ext.shared"> declaration, changes only the APK's package
-name, recompresses the APK and re-attaches the original APK Signing Block so system scan
-can still collect the original certificates.
+Background:
+  HyperOS CN ignores the package named `android.ext.shared` once /product/priv-app/GmsCore
+  exists, but Android 14 requires shared library `android.ext.shared`.
+  This tool edits only the package attribute in ExtShared's binary AndroidManifest.xml,
+  keeps <library android:name="android.ext.shared"> unchanged, and re-attaches the original
+  APK Signing Block. The renamed package is not in MIUI's ignore list and still provides
+  the required shared library.
+
+Usage:
+  python tools/make_extshared_clone.py \
+      --input ExtShared.apk --output ExtSharedHelper.apk \
+      --package com.miui.ext.shared.helper
+  python tools/make_extshared_clone.py --check ExtSharedHelper.apk
+
+Only for system-privileged module embedding; not signed by Xiaomi after modification.
 """
-import io
+from __future__ import annotations
+
+import argparse
 import pathlib
 import struct
+import sys
 import zipfile
 
-root = pathlib.Path(__file__).resolve().parent
-src_apk = root / "ExtShared-original.apk"
-out_apk = root / "ExtSharedRenamed.apk"
-NEW_PACKAGE = "com.miui.ext.shared.helper"
-
-orig = src_apk.read_bytes()
-with zipfile.ZipFile(src_apk) as z:
-    manifest = z.read("AndroidManifest.xml")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from apkpatch import check_zip, read_entry, rebuild_apk, sha256
 
 
-def parse_pool(data):
+def parse_pool(data: bytes):
     pos = 8
     ctype, hsize, csize = struct.unpack_from("<HHI", data, pos)
-    assert ctype == 1
+    if ctype != 1:
+        raise ValueError("extshared manifest does not start with a string pool")
     scount, style_count, flags, strings_start, styles_start = struct.unpack_from("<IIIII", data, pos + 8)
-    assert style_count == 0 and flags == 0
+    if flags & 0x100 or style_count != 0:
+        raise ValueError("only UTF-16 ExtShared manifest pools are supported; inspect with axml_dump.py")
     offsets = [struct.unpack_from("<I", data, pos + hsize + i * 4)[0] for i in range(scount)]
     strings = []
     for o in offsets:
@@ -34,109 +44,109 @@ def parse_pool(data):
         n = struct.unpack_from("<H", data, p)[0]
         p += 2
         strings.append(data[p:p + n * 2].decode("utf-16le"))
-    return pos, hsize, csize, scount, strings
+    return pos, hsize, csize, strings
 
 
-def encode_utf16_pool_string(s):
+def encode_utf16_pool_string(s: str) -> bytes:
     raw = s.encode("utf-16le")
-    n = len(s)
-    if n > 0x7FFF:
+    if len(s) > 0x7FFF:
         raise ValueError("unexpected long string")
-    return struct.pack("<H", n) + raw + b"\x00\x00"
+    return struct.pack("<H", len(s)) + raw + b"\x00\x00"
 
 
-pos, hsize, csize, scount, strings = parse_pool(manifest)
-assert strings.count(NEW_PACKAGE) == 0
-new_strings = strings + [NEW_PACKAGE]
-new_index = len(strings)
-pool_start = pos
-header_size = 28
-strings_start = header_size + 4 * len(new_strings)
-data = b"".join(encode_utf16_pool_string(s) for s in new_strings)
-padding = (-len(data)) % 4
-data_padded = data + b"\x00" * padding
-pool_size = strings_start + len(data_padded)
-pool = struct.pack("<HHI", 1, header_size, pool_size)
-pool += struct.pack("<IIIII", len(new_strings), 0, 0, strings_start, 0)
-offsets = []
-cur = 0
-for s in new_strings:
-    offsets.append(cur)
-    cur += len(encode_utf16_pool_string(s))
-assert cur == len(data)
-pool += b"".join(struct.pack("<I", o) for o in offsets) + data_padded
-assert len(pool) == pool_size
-new_manifest = bytearray(manifest[:pool_start] + pool + manifest[pos + csize:])
-delta = pool_size - csize
-# header size field
-struct.pack_into("<I", new_manifest, 4, len(new_manifest))
+def find_package_attr(data: bytes, strings: list[str]) -> int:
+    pos = 8
+    # skip string pool
+    _, _, csize = struct.unpack_from("<HHI", data, pos)
+    p = pos + csize
+    while p < len(data):
+        ctype, hs, cs = struct.unpack_from("<HHI", data, p)
+        if ctype == 0x102:
+            ns, name = struct.unpack_from("<II", data, p + 16)
+            if strings[name] == "manifest":
+                attr_start, attr_size, attr_count = struct.unpack_from("<HHH", data, p + 24)
+                base = p + 16 + attr_start
+                for i in range(attr_count):
+                    a = base + i * attr_size
+                    _, aname, _ = struct.unpack_from("<III", data, a)
+                    if strings[aname] == "package":
+                        return a
+        p += cs
+    raise ValueError("package attribute not found in ExtShared manifest")
 
-# Locate the manifest start element and its package attribute in the original manifest.
-p = pos + csize
-pkg_attr_old = None
-while p < len(manifest):
-    ctype, hs, cs = struct.unpack_from("<HHI", manifest, p)
-    if ctype == 0x102:
-        ns, name = struct.unpack_from("<II", manifest, p + 16)
-        if strings[name] == "manifest":
-            attr_start, attr_size, attr_count = struct.unpack_from("<HHH", manifest, p + 24)
-            base = p + 16 + attr_start
-            for i in range(attr_count):
-                a = base + i * attr_size
-                ans, aname, raw = struct.unpack_from("<III", manifest, a)
-                if strings[aname] == "package":
-                    pkg_attr_old = a
-                    break
-    p += cs
-assert pkg_attr_old is not None
-pkg_attr_new = pkg_attr_old + delta
-assert struct.unpack_from("<I", new_manifest, pkg_attr_new + 8)[0] == 15
-assert struct.unpack_from("<I", new_manifest, pkg_attr_new + 16)[0] == 15
-assert new_manifest[pkg_attr_new + 15] == 3  # TYPE_STRING
-struct.pack_into("<I", new_manifest, pkg_attr_new + 8, new_index)
-struct.pack_into("<I", new_manifest, pkg_attr_new + 16, new_index)
 
-# Find and save original signing block.
-eocd = orig.rfind(b"PK\x05\x06")
-assert eocd >= 0
-_, _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from("<IHHHHIIH", orig, eocd)
-magic = b"APK Sig Block 42"
-magic_pos = orig.rfind(magic, 0, cd_offset)
-assert magic_pos > 0
-footer_size = struct.unpack_from("<Q", orig, magic_pos - 8)[0]
-block_size = footer_size + 8
-block_start = cd_offset - block_size
-assert block_start >= 0
-assert struct.unpack_from("<Q", orig, block_start)[0] == footer_size
-signing_block = orig[block_start:cd_offset]
-print("orig manifest", len(manifest), "new manifest", len(new_manifest), "delta", delta)
-print("orig pool", csize, "new pool", pool_size)
-print("old package attr", pkg_attr_old, "new", pkg_attr_new, "new string index", new_index)
-print("signing block", block_start, len(signing_block), "magic", signing_block[-16:])
+def make_clone(input_apk: pathlib.Path, output_apk: pathlib.Path, package: str = "com.miui.ext.shared.helper", quiet: bool = False) -> pathlib.Path:
+    input_apk, output_apk = pathlib.Path(input_apk), pathlib.Path(output_apk)
+    check_zip(input_apk)
+    manifest = read_entry(input_apk, "AndroidManifest.xml")
+    pos, header_size, csize, strings = parse_pool(manifest)
+    if package not in strings:
+        new_strings = strings + [package]
+        new_index = len(strings)
+        strings_start = 28 + 4 * len(new_strings)
+        data = b"".join(encode_utf16_pool_string(s) for s in new_strings)
+        data_padded = data + b"\x00" * ((-len(data)) % 4)
+        pool_size = strings_start + len(data_padded)
+        offsets, cur = [], 0
+        for s in new_strings:
+            offsets.append(cur)
+            cur += len(encode_utf16_pool_string(s))
+        pool = struct.pack("<HHI", 1, 28, pool_size)
+        pool += struct.pack("<IIIII", len(new_strings), 0, 0, strings_start, 0)
+        pool += b"".join(struct.pack("<I", o) for o in offsets) + data_padded
+        new_manifest = bytearray(manifest[:pos] + pool + manifest[pos + csize:])
+        delta = pool_size - csize
+        struct.pack_into("<I", new_manifest, 4, len(new_manifest))
+        attr_old = find_package_attr(manifest, strings)
+        attr_new = attr_old + delta
+        old_idx = struct.unpack_from("<I", new_manifest, attr_new + 8)[0]
+        if struct.unpack_from("<I", new_manifest, attr_new + 16)[0] != old_idx:
+            raise ValueError("unexpected package attribute representation")
+        struct.pack_into("<I", new_manifest, attr_new + 8, new_index)
+        struct.pack_into("<I", new_manifest, attr_new + 16, new_index)
+        if new_manifest[attr_new + 15] != 3:
+            raise ValueError("package attribute is not a string typed value")
+    else:
+        # Already patched to this package name: keep bytes as-is.
+        new_manifest = bytearray(manifest)
+    rebuild_apk(input_apk, output_apk, {"AndroidManifest.xml": bytes(new_manifest)})
+    if not quiet:
+        print(f"ExtShared clone created: {output_apk} ({output_apk.stat().st_size} bytes, sha256={sha256(output_apk.read_bytes())[:16]}...)")
+        print(f"package={package}; library declaration android.ext.shared preserved")
+    return output_apk
 
-# Rebuild zip entries with the modified manifest.
-buf = io.BytesIO()
-with zipfile.ZipFile(src_apk) as zin, zipfile.ZipFile(buf, "w") as zout:
-    for info in zin.infolist():
-        data = bytes(new_manifest) if info.filename == "AndroidManifest.xml" else zin.read(info.filename)
-        zi = zipfile.ZipInfo(info.filename, info.date_time)
-        zi.compress_type = info.compress_type
-        zi.external_attr = info.external_attr
-        zi.internal_attr = info.internal_attr
-        zi.create_system = info.create_system
-        zi.flag_bits = info.flag_bits & ~0x08
-        zi.extra = b""
-        zout.writestr(zi, data)
-rebuilt = bytearray(buf.getvalue())
-e2 = rebuilt.rfind(b"PK\x05\x06")
-assert e2 >= 0
-cd_size2, cd_offset2 = struct.unpack_from("<II", rebuilt, e2 + 12)
-# Insert APK Signing Block immediately before central directory and fix EOCD offset.
-rebuilt[cd_offset2:cd_offset2] = signing_block
-struct.pack_into("<I", rebuilt, e2 + len(signing_block) + 16, cd_offset2 + len(signing_block))
-out_apk.write_bytes(rebuilt)
-print("wrote", out_apk, len(rebuilt))
-with zipfile.ZipFile(out_apk) as z:
-    assert z.testzip() is None
-    assert z.read("AndroidManifest.xml") == bytes(new_manifest)
-print("ZIP OK")
+
+def check_clone(apk: pathlib.Path, expect_package: str = "com.miui.ext.shared.helper") -> dict:
+    manifest = read_entry(apk, "AndroidManifest.xml")
+    # Simple byte-level checks are enough for a sanity check.
+    return {
+        "has_package": expect_package.encode("utf-16le") in manifest,
+        "has_original_library": "android.ext.shared".encode("utf-16le") in manifest,
+        "has_sig_block": b"APK Sig Block 42" in pathlib.Path(apk).read_bytes(),
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--input", type=pathlib.Path)
+    ap.add_argument("--output", type=pathlib.Path)
+    ap.add_argument("--package", default="com.miui.ext.shared.helper")
+    ap.add_argument("--check", type=pathlib.Path, metavar="APK")
+    args = ap.parse_args()
+    if args.check:
+        print(check_clone(args.check))
+        return 0
+    if not args.input or not args.output:
+        ap.error("--input and --output are required unless --check is used")
+    try:
+        if args.output.exists():
+            args.output.unlink()
+        make_clone(args.input, args.output, args.package)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

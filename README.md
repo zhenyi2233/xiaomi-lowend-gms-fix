@@ -4,6 +4,9 @@
 
 > **全程 AI 完成**：从日志分析、反编译定位、模块编写、真机反复重启排错，到最终验证、截图、源码仓库和酷安文案，均由 AI agent 在 DeepSeek Harness 中完成；人类只负责授权、提供设备和连接数据线。
 
+> [!WARNING]
+> **这不是通用刷机包。** [Release](https://github.com/zhenyi2233/xiaomi-lowend-gms-fix/releases/tag/v6.0) 里的 `gmsfix-v6.zip` **只在一台** Redmi Note 12 5G 国行 HyperOS `1.0.4.0.UMQCNXM` Android 14 上实测。不同机型 / 系统版本 / GMS 版本不要直接刷；请用下面的生成模块脚本，从**你自己机器提取的 APK** 重新生成并验证。
+
 ![Google 登录页](docs/images/02-google-sign-in.png)
 
 ## 测试环境
@@ -106,24 +109,68 @@ pm path com.android.vending     -> /product/priv-app/Phonesky/Phonesky.apk
 - 或在 Recovery / APatch 安全模式中删除 `/data/adb/modules/gmsfix-v6/system`，或创建 `/data/adb/modules/gmsfix-v6/disable` 后重启。
 - 不要在国行机把 `ro.product.mod_device` 改成 `*_global`。
 
+## 其他机型：用脚本重新生成模块
+
+仓库提供纯 Python 标准库脚本，把你从**自己的手机/ROM** 提取的 APK 变成一个可测试的 APatch/Magisk 模块：
+
+```bash
+python tools/build_module.py \
+  --gmscore   inputs/GmsCore.apk \
+  --phonesky  inputs/Phonesky.apk \
+  --gsf       inputs/GoogleServicesFramework.apk \
+  --extshared inputs/ExtShared.apk \
+  --module-dir build/gmsfix-custom-module \
+  --output dist/gmsfix-custom.zip
+```
+
+脚本做这些事：
+
+1. 校验输入 APK 的 ZIP CRC 和每个 DEX 头内部 adler32（损坏/被改过的 APK 会直接报错，不让你刷进系统）。
+2. 把 GmsCore / Phonesky 放到模块的 `product/priv-app/...` 对应目录。
+3. 调 `patch_gsf.py`：等长改掉与 HtmlViewer 冲突的 `androidx.core.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，并保留原 APK Signing Block。
+4. 调 `make_extshared_clone.py`：改 ExtShared 包名但保留 `android.ext.shared` 共享库声明，作为不被 MIUI 忽略的共享库提供者。
+5. 打包成 `dist/gmsfix-custom.zip`，同时保留 `build/gmsfix-custom-module/` 方便你检查或打补丁。
+
+不同 GMS 版本可能还需要更多特权权限。第一次启动后如果卡米/系统服务报：
+
+```text
+Privileged permission ... for package com.google.android.gms ... not in privapp-permissions allowlist
+```
+
+抓日志后让脚本自动补白名单并重新打包：
+
+```bash
+adb logcat -d > boot.log
+python tools/build_module.py --repack \
+  --module-dir build/gmsfix-custom-module \
+  --logcat boot.log --output dist/gmsfix-custom.zip
+```
+
+也可以用 `tools/patch_privapp_allowlist.py --module ... --logcat ...` 单独补权限。完整适配步骤、从哪提取 APK、启动检查和风险见 **[docs/PORTING.md](docs/PORTING.md)**。
+
+> 说明：脚本生成的是核心 4 个 APK 的模块；v6 Release 里另外附带的可选 Google 伴随应用（GooglePartnerSetup、GoogleCalendarSyncAdapter、EmergencyInfoGms、GoogleFeedback）不在本脚本输入中，可按需从原包复制到对应 `system/.../priv-app` 或 `app` 目录后 `--repack`。
+
 ## 仓库结构
 
 ```text
 module/                最终模块里的文本文件（module.prop、system.prop、权限 XML、sysconfig、启动守卫）
-tools/                 开发/构建脚本
-  build_v6.py          在 v5 模块基础上补 5 个 GMS 特权权限并打包 gmsfix-v6.zip
+tools/                 可移植的生成/修补脚本（只用 Python 标准库）
+  build_module.py      从你机器的 GmsCore/Phonesky/GSF/ExtShared 生成模块 zip
+  patch_gsf.py         修补 GSF 的重复权限声明（保留 APK Signing Block）
   make_extshared_clone.py  生成改包名但保留 android.ext.shared 库声明的 ExtShared 克隆
+  patch_privapp_allowlist.py  从启动日志自动补 privileged permissions 白名单
+  apkpatch.py          重打包/签名块保留/CRC 与 DEX 校验公共函数
   axml_dump.py         二进制 AndroidManifest 查看器
-  check_pulled_dex.py  检查 APK 的 ZIP/DEX 完整性
 docs/
   ROOT_CAUSE.md        根因分析（含失败方案复盘）
   EVIDENCE.md          关键日志摘录
+  PORTING.md           其他机型适配 / 自己提取 APK / 构建、首启、补权限
   images/              真机验证截图
 ```
 
 ### 为什么仓库里没有 APK？
 
-`GmsCore.apk`（约 283 MB）、`Phonesky.apk`（约 112 MB）等是 Google/小米的专有二进制，不适合放进 Git 源码历史（GitHub 普通文件限制 100 MB）。完整可刷机包作为 Release 资产提供；源码仓库只放自有脚本、配置和验证记录。提取/校验方法见 [docs/ROOT_CAUSE.md](docs/ROOT_CAUSE.md)。
+`GmsCore.apk`（约 283 MB）、`Phonesky.apk`（约 112 MB）等是 Google/小米的专有二进制，不适合放进 Git 源码历史（GitHub 普通文件限制 100 MB）。完整可刷机包作为 Release 资产提供；源码仓库只放自有脚本、配置和验证记录。提取、校验、修补方法见 [docs/PORTING.md](docs/PORTING.md)。
 
 ## 开发中的失败尝试（供参考）
 
