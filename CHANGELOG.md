@@ -5,6 +5,7 @@
 - 新增 `tools/build_module.py`：从自己机器提取的 GmsCore / Phonesky / GSF / ExtShared 生成模块 zip。
 - 新增 `tools/patch_gsf.py`、`tools/apkpatch.py`，以及带 CLI 的 `tools/make_extshared_clone.py`：实际修补 APK 而不是依赖写死的成品输入。
 - 新增 `tools/patch_privapp_allowlist.py`：从 `adb logcat` 的缺失权限警告自动补权限 XML，支持 `--repack --logcat`。
+- 新增 `tools/extract_from_device.py`（adb + su 提取 GmsCore/Phonesky/GSF/ExtShared）和 `tools/build_from_device.py`（一条命令完成提取→修补→打模块 zip）。
 - 移除写死作者路径的 `build_v6.py` / `check_pulled_dex.py`。
 - README 顶部明确“非通用刷机包”；新增 `docs/PORTING.md`，补充其他机型提取、构建、首启、补权限的流程。
 

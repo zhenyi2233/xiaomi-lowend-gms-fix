@@ -20,6 +20,20 @@ ls -ld /product/priv-app/GmsCore
 
 ## 1. 从自己的设备提取输入 APK
 
+**最省事：用集成脚本自动提取 + 修补 + 生成模块**（手机需已开 USB 调试并授权、已 root）：
+
+```bash
+python tools/build_from_device.py \
+  --adb "C:/platform-tools/adb.exe" \
+  --inputs-dir inputs \
+  --module-dir build/gmsfix-custom-module \
+  --output dist/gmsfix-custom.zip --force
+```
+
+提取脚本会优先用 `pm path` 定位已经注册的 GmsCore / Play 商店 / GSF；GSF 在国行低端机可能被忽略而未注册（`pm path` 为空），此时回退找 `/system_ext/priv-app/GoogleServicesFramework/...` 等常见路径；ExtShared 从 `/system/app/ExtShared/ExtShared.apk` 提取。如果你只想先看提取出了哪些 APK：`python tools/extract_from_device.py --adb ... --inputs-dir inputs`。脚本用 `su` 复制到 `/data/local/tmp` 再 `adb pull`，随后清理临时文件。
+
+如果手机完全没有 GMS/Play 商店（`pm path` 为空、常见系统路径也没有），脚本会失败并报出找不到哪个 APK；这时需要你另外提供对应版本 APK，使用下面手动流程。
+
 以下目录/文件名以本机型为例；其他机型先用 `find /system /system_ext /product -iname '*GmsCore*.apk' -o -iname '*Phonesky*.apk' -o -iname '*GoogleServicesFramework*.apk'` 确认。
 
 ```bash

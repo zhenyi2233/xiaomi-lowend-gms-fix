@@ -113,6 +113,22 @@ pm path com.android.vending     -> /product/priv-app/Phonesky/Phonesky.apk
 
 仓库提供纯 Python 标准库脚本，把你从**自己的手机/ROM** 提取的 APK 变成一个可测试的 APatch/Magisk 模块：
 
+### 一条命令：从手机提取 + 修补 + 打包
+
+```bash
+python tools/build_from_device.py \
+  --adb "C:/platform-tools/adb.exe" \
+  --inputs-dir inputs \
+  --module-dir build/gmsfix-custom-module \
+  --output dist/gmsfix-custom.zip
+```
+
+`build_from_device.py` 会先调用 `extract_from_device.py`：用 `pm path` 找 GMS Core / Play 商店 / GSF，GSF 未被注册时回退到 `/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk` 等常见分区路径，再从 `/system/app/ExtShared/ExtShared.apk` 提取 ExtShared。需要 **手机已开 USB 调试并授权、adb 可用、手机已 root（su）**；`--adb` 不填就用 PATH 里的 `adb`，多设备用 `--serial`。提取后自动执行下面的修补和打包。
+
+> 如果手机本身完全没有安装 GMS/Play 商店，脚本无法凭空提取不存在的 APK；需另外准备对应 Android 版本的国际版 GmsCore.apk 与 Phonesky.apk，再从手动流程传入。
+
+### 手动传入 APK 构建
+
 ```bash
 python tools/build_module.py \
   --gmscore   inputs/GmsCore.apk \
@@ -156,6 +172,8 @@ python tools/build_module.py --repack \
 module/                最终模块里的文本文件（module.prop、system.prop、权限 XML、sysconfig、启动守卫）
 tools/                 可移植的生成/修补脚本（只用 Python 标准库）
   build_module.py      从你机器的 GmsCore/Phonesky/GSF/ExtShared 生成模块 zip
+  build_from_device.py 一条命令：adb 从手机提取四个 APK，再调用 build_module 生成 zip
+  extract_from_device.py 单独从手机/ROM 提取 GmsCore/Phonesky/GSF/ExtShared 到 inputs/
   patch_gsf.py         修补 GSF 的重复权限声明（保留 APK Signing Block）
   make_extshared_clone.py  生成改包名但保留 android.ext.shared 库声明的 ExtShared 克隆
   patch_privapp_allowlist.py  从启动日志自动补 privileged permissions 白名单
